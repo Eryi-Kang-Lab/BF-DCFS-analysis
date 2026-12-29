@@ -1,0 +1,817 @@
+# Figure 5 D/E V7 | Publication-style supplementary heatmaps
+# R31 analysis is unchanged; run independently with the six inputs listed below.
+# Figure S15: all 27 complete shared increases + 1 strict complete attenuation.
+# Figure 1N: all shared increases in the bile-acid chemical subclass; original zero/missing masked.
+# Shared D/E color scale = original R31 row Z of log2(processed intensity+1), all 12 samples.
+# Supplementary plots and audit tables retain the full feature universe.
+# Retains all original contrast/quality validation and supplementary outputs.
+# Full paired panel is a supplementary alternative, not the compact manuscript panel.
+# Compact alternative: rank up to 12 increases objectively; all strict attenuation features.
+# Heatmap and corresponding curves always use exactly the same feature IDs.
+# Independent redraw from the six original R31 inputs. No new statistical fitting.
+# Original complete-shared set is retained in supplementary output.
+# LOO is an evidence annotation, not an exclusion rule.
+# All molecular annotations are putative. No source or causal attribution.
+# Run via Source in RStudio. No automatic package installation.
+
+options(stringsAsFactors=FALSE)
+if (!requireNamespace("readxl", quietly=TRUE))
+  stop("Local package readxl is required for Excel inputs; no automatic installation.")
+pick <- function(label) {
+  cat("\nSelect: ",label,"\n",sep="")
+  flush.console()
+  if (.Platform$OS.type=="windows") {
+    f <- utils::choose.files(caption=label,multi=FALSE)
+  } else f <- file.choose()
+  if(length(f)!=1L || !file.exists(f)) stop("Cancelled: ",label)
+  f
+}
+read_input <- function(f) {
+  ext <- tolower(tools::file_ext(f))
+  d <- switch(ext,
+    xlsx=as.data.frame(readxl::read_excel(f,.name_repair="minimal")),
+    xls=as.data.frame(readxl::read_excel(f,.name_repair="minimal")),
+    csv=read.csv(f,check.names=FALSE,fileEncoding="UTF-8-BOM"),
+    tsv=read.delim(f,check.names=FALSE,fileEncoding="UTF-8-BOM"),
+    stop("Unsupported file type: ",f))
+  if(anyDuplicated(names(d))) stop("Duplicated columns in ",f)
+  cat("Loaded ",basename(f),": ",nrow(d)," rows\n",sep="")
+  d
+}
+files <- c(
+  pick("[1/6] combine.intensity.filter (processed MS2 matrix)"),
+  pick("[2/6] identification.raw.intensity (original peak matrix)"),
+  pick("[3/6] R31_LPS_vs_Control_all_MS2"),
+  pick("[4/6] R31_LDC2_vs_LPS_all_MS2"),
+  pick("[5/6] R31_LDC3_vs_LPS_all_MS2"),
+  pick("[6/6] R31_leave_one_out_contrasts"))
+quant <- read_input(files[1]); raw <- read_input(files[2])
+a <- read_input(files[3]); b <- read_input(files[4]); c3 <- read_input(files[5])
+loo <- read_input(files[6])
+if (.Platform$OS.type == "windows") {
+  out0 <- utils::choose.dir(default=getwd(), caption="Select Figure 5 D/E V7 output folder")
+} else {
+  out0 <- readline("Enter an existing output directory: ")
+}
+if(length(out0)!=1 || is.na(out0) || !dir.exists(out0)) stop("Invalid output directory.")
+out <- file.path(out0,paste0("Figure5_DE_V7_",format(Sys.time(),"%Y%m%d_%H%M%S")))
+dir.create(out,recursive=TRUE,showWarnings=FALSE)
+supp <- file.path(out,"Supplementary")
+pub <- file.path(out,"Main")
+dir.create(supp,showWarnings=FALSE)
+dir.create(pub,showWarnings=FALSE)
+
+# Original company sample names and R31-renamed sample aliases.
+s <- c(paste0("CON",1:3),paste0("LPS",1:3),paste0("LDC2_",1:3),paste0("LDC3_",1:3))
+aliases <- c(paste0("Control",1:3),paste0("LPS",1:3),
+             paste0("LPS+2%BF-DCFS",1:3),paste0("LPS+3%BF-DCFS",1:3))
+normalize <- function(d) {
+  for(i in seq_along(s)) {
+    if(!s[i] %in% names(d) && aliases[i] %in% names(d))
+      names(d)[match(aliases[i],names(d))] <- s[i]
+  }
+  d
+}
+need <- function(d,cols,label) {
+  missing <- setdiff(cols,names(d))
+  if(length(missing)) stop(label,": missing columns: ",paste(missing,collapse=", "))
+}
+ids_ok <- function(d,label) {
+  need(d,"ID",label)
+  if(anyNA(d$ID)||any(!nzchar(d$ID))||anyDuplicated(d$ID)) stop(label,": invalid or duplicate ID")
+}
+num <- function(x) suppressWarnings(as.numeric(as.character(x)))
+logical_value <- function(x) {
+  t <- tolower(trimws(as.character(x)))
+  if(any(!t %in% c("true","false","1","0"))) stop("Invalid logical values in R31 tables.")
+  t %in% c("true","1")
+}
+quant <- normalize(quant); raw <- normalize(raw)
+for(d in list(quant,raw,a,b,c3)) ids_ok(d,"Input")
+need(quant,c("ID","MS2Metabolite",s,"QC1","QC2","QC3"),"Processed matrix")
+need(raw,c("ID",s),"Raw matrix")
+fields <- c("ID","Comparison","Label","log2FC","FDR","Significant","QC_pass","QC_CV",
+            "Raw_CON","Raw_LPS","Raw_DC2","Raw_DC3","Raw_total","MS2MetaboliteScore")
+for(d in list(a,b,c3)) need(d,fields,"R31 contrast")
+expected <- c("LPS_vs_Control","LDC2_vs_LPS","LDC3_vs_LPS")
+for(i in 1:3) if(!identical(unique(as.character(list(a,b,c3)[[i]]$Comparison)),expected[i]))
+  stop("Contrast table selected in wrong order: expected ",expected[i])
+ids <- as.character(quant$ID)
+if(!all(ids %in% raw$ID)) stop("Processed/raw ID mismatch.")
+align <- function(d) {
+  if(!setequal(ids,as.character(d$ID))) stop("R31 contrast IDs differ from processed matrix.")
+  d[match(ids,d$ID),,drop=FALSE]
+}
+a <- align(a); b <- align(b); c3 <- align(c3)
+raw <- raw[match(ids,raw$ID),,drop=FALSE]
+mat <- function(d,cols) {
+  m <- as.matrix(as.data.frame(lapply(d[,cols,drop=FALSE],num),check.names=FALSE))
+  rownames(m) <- ids; colnames(m) <- cols; m
+}
+x <- mat(quant,s); r <- mat(raw,s); qc <- mat(quant,c("QC1","QC2","QC3"))
+if(any(is.finite(r)&r<0)) stop("Negative original peak area.")
+if(any(!is.finite(x)|x<=0)) stop("Invalid processed values; this redraw requires the R31-valid MS2 universe.")
+Y <- log2(x+1)
+if(any(apply(Y,1,sd)<=0)) stop("Constant processed feature.")
+Z <- t(scale(t(Y)))
+cv <- 100*apply(qc,1,sd)/rowMeans(qc)
+status <- matrix(ifelse(!is.finite(r),"Missing",ifelse(r==0,"Zero","Positive")),
+                 nrow=nrow(r),dimnames=dimnames(r))
+positive <- status=="Positive"
+npositive <- rowSums(positive)
+qcpass <- is.finite(cv)&cv<=30
+tol <- 1e-7
+if(any(!is.finite(cv)) || max(abs(cv-num(b$QC_CV)))>tol ||
+   !all(qcpass==logical_value(b$QC_pass)) || !all(npositive==num(b$Raw_total)))
+  stop("QC or raw-positive counts differ from R31. Check input files.")
+for(i in 1:4) {
+  expected_n <- rowSums(positive[,((i-1)*3+1):(i*3),drop=FALSE])
+  if(!all(expected_n==num(b[[c("Raw_CON","Raw_LPS","Raw_DC2","Raw_DC3")[i]]])))
+    stop("Group detection counts differ from R31.")
+}
+fc0 <- rowMeans(Y[,4:6])-rowMeans(Y[,1:3])
+fc2 <- rowMeans(Y[,7:9])-rowMeans(Y[,4:6])
+fc3 <- rowMeans(Y[,10:12])-rowMeans(Y[,4:6])
+for(i in 1:3) {
+  d <- list(a,b,c3)[[i]]
+  f <- list(fc0,fc2,fc3)[[i]]
+  if(any(!is.finite(num(d$log2FC))) || max(abs(f-num(d$log2FC)))>tol)
+    stop("Recomputed log2FC differs from R31: ",expected[i])
+}
+hit <- function(d) {
+  h <- is.finite(num(d$FDR)) & num(d$FDR)<0.05 & abs(num(d$log2FC))>=log2(1.5)
+  if(!all(h==logical_value(d$Significant))) stop("R31 Significant flag inconsistent with FDR/FC.")
+  h
+}
+need(loo,c("ID","Comparison","LOO_FDR_FC_fraction","LOO_sign_fraction"),"LOO")
+getloo <- function(cmp,col) {
+  d <- loo[loo$Comparison==cmp,,drop=FALSE]
+  ids_ok(d,paste("LOO",cmp))
+  if(!setequal(ids,d$ID)) stop("LOO ID mismatch.")
+  v <- num(d[[col]][match(ids,d$ID)])
+  if(any(!is.finite(v)|v<0|v>1)) stop("Invalid LOO fraction.")
+  v
+}
+l2 <- getloo(expected[2],"LOO_FDR_FC_fraction")
+l3 <- getloo(expected[3],"LOO_FDR_FC_fraction")
+if(any(abs(12*l2-round(12*l2))>tol|abs(12*l3-round(12*l3))>tol))
+  stop("Unexpected LOO denominator; expected 12 leave-one-out fits.")
+shared <- qcpass & hit(b) & hit(c3) & sign(fc2)==sign(fc3)
+full <- shared & npositive==12
+stable <- full & l2>=0.8 & l3>=0.8
+# Exact observed baseline-zero pattern, never conflating missing with zero.
+emergent <- shared & rowSums(status[,1:6,drop=FALSE]=="Zero")==6 &
+            rowSums(positive[,7:12,drop=FALSE])==6
+other <- shared & !full & !emergent
+reverse <- shared & hit(a) & fc0>0 & fc2<0 & fc3<0
+direction <- ifelse(fc2>0,"Shared increase","Shared decrease")
+worstq <- pmax(num(b$FDR),num(c3$FDR))
+# No Top N or annotation-based exclusion; deterministic ordering.
+order_rows <- function(mask) {
+  ix <- which(mask)
+  ix[order(direction[ix]!="Shared increase",worstq[ix],as.character(b$Label[ix]),ids[ix])]
+}
+main <- order_rows(full); det <- order_rows(emergent); all65 <- order_rows(shared)
+audit <- data.frame(ID=ids,Putative_annotation=b$Label,
+  MS2_score=b$MS2MetaboliteScore,QC_CV=cv,Raw_positive=npositive,
+  LPS_log2FC=fc0,LPS_FDR=a$FDR,DC2_log2FC=fc2,DC2_FDR=b$FDR,
+  DC3_log2FC=fc3,DC3_FDR=c3$FDR,LOO2_hits=round(12*l2),LOO3_hits=round(12*l3),
+  LOO2_direction=getloo(expected[2],"LOO_sign_fraction"),
+  LOO3_direction=getloo(expected[3],"LOO_sign_fraction"),
+  Both_LOO_ge_80pct=stable,Direction=direction,
+  LPS_increase_shared_decrease=reverse,
+  Detection_group=ifelse(full,"Complete",ifelse(emergent,"Baseline zeros; treatment positive",
+                      ifelse(other,"Other incomplete","Not in shared set"))),
+  Main_heatmap=full,check.names=FALSE)
+write.csv(audit[all65,],file.path(out,"Figure5D_shared_feature_audit.csv"),row.names=FALSE,fileEncoding="UTF-8")
+write.csv(audit[main,],file.path(out,"Figure5D_main_feature_order.csv"),row.names=FALSE,fileEncoding="UTF-8")
+write.csv(data.frame(ID=ids[all65],Y[all65,,drop=FALSE],check.names=FALSE),
+          file.path(out,"Shared_log2_model_values.csv"),row.names=FALSE)
+write.csv(data.frame(ID=ids[all65],Z[all65,,drop=FALSE],check.names=FALSE),
+          file.path(out,"Shared_row_Z_scores.csv"),row.names=FALSE)
+write.csv(data.frame(ID=ids[all65],status[all65,,drop=FALSE],check.names=FALSE),
+          file.path(out,"Shared_raw_peak_status.csv"),row.names=FALSE)
+summary_counts <- data.frame(Shared=sum(shared),Complete=sum(full),Complete_increase=sum(full&fc2>0),
+ Complete_decrease=sum(full&fc2<0),Complete_both_LOO_ge80=sum(stable),
+ Stable_increase=sum(stable&fc2>0),Stable_decrease=sum(stable&fc2<0),
+ Baseline_zero_treatment_positive=sum(emergent),Other_incomplete=sum(other),
+ LPS_increase_shared_decrease=sum(reverse))
+write.csv(summary_counts,file.path(out,"Figure5D_counts.csv"),row.names=FALSE)
+print(summary_counts)
+
+# Drawing: base R graphics, vector PDF and 600 dpi PNG, no external assets.
+group_col <- c("#5B83BC","#94BFDC","#C4EAF2","#FEDE8E")
+group_lab <- c("CON","LPS","LPS+2%","LPS+3%")
+zpal <- grDevices::colorRampPalette(c("#4575B4","#FFFFFF","#C9524D"))(201)
+spal <- c(Positive="#548A9C",Zero="#D6DBE0",Missing="#FFFFFF")
+zcolour <- function(v) zpal[1+round((pmax(-2,pmin(2,v))+2)*50)]
+# Supplementary heatmaps are exported below using the same physical layout
+# and palette as the V6 manuscript artwork. No changes to feature selection.
+
+# ============================================================
+# D1 heatmap + D2 response profiles (matched feature sets)
+# ============================================================
+# No threshold change or refitting. Strict attenuation is NOT
+# synonymous with shared decrease. No mandatory compound names.
+COMPACT_UP_N <- 12L    # display budget only, not a significance cutoff
+red <- "#D95F59"; blue <- "#4C87B5"
+up_full <- order_rows(full & fc2>0)
+rev_full <- order_rows(full & reverse)
+score <- num(b$MS2MetaboliteScore)
+score[!is.finite(score)] <- -Inf
+rank_up <- up_full[order(-pmin(l2[up_full],l3[up_full]),
+                        worstq[up_full],-score[up_full],ids[up_full])]
+up_compact <- head(rank_up,COMPACT_UP_N)
+# One deterministic order for both the heatmap and curves.
+group_mean <- vapply(1:4,function(k)
+  rowMeans(Z[,((k-1)*3+1):(k*3),drop=FALSE]),numeric(nrow(Z)))
+group_sd <- vapply(1:4,function(k)
+  apply(Z[,((k-1)*3+1):(k*3),drop=FALSE],1,sd),numeric(nrow(Z)))
+rownames(group_mean) <- rownames(group_sd) <- ids
+colnames(group_mean) <- colnames(group_sd) <- group_lab
+
+# Short unique display IDs; full annotation and feature ID remain in audit.
+# This avoids silently promoting library matches to confirmed identities.
+display_id <- rep("",length(ids))
+display_id[rank_up] <- sprintf("U%02d",seq_along(rank_up))
+display_id[rev_full] <- sprintf("R%02d",seq_along(rev_full))
+# All putative names remain visible where space permits; long names are shortened.
+display_name <- as.character(b$Label)
+bad_name <- is.na(display_name)|!nzchar(display_name)
+display_name[bad_name] <- ids[bad_name]
+display_name <- gsub("[[:cntrl:]]"," ",display_name)
+new_audit <- audit
+new_audit$Display_ID <- display_id
+new_audit$D1D2_full <- seq_along(ids) %in% c(rank_up,rev_full)
+new_audit$D1D2_compact <- seq_along(ids) %in% c(up_compact,rev_full)
+new_audit$D1D2_pattern <- ifelse(seq_along(ids)%in%rank_up,"Shared increase",
+                         ifelse(seq_along(ids)%in%rev_full,"Strict LPS-associated attenuation","Not in paired panels"))
+new_audit$Up_rank <- match(seq_along(ids),rank_up)
+new_audit$Main_heatmap <- new_audit$D1D2_full
+new_audit$Complete_shared_supplement <- full
+write.csv(new_audit[all65,],file.path(out,"Figure5D_shared_feature_audit.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+write.csv(new_audit[c(rank_up,rev_full),],file.path(out,"Figure5D_main_feature_order.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+write.csv(new_audit[c(up_compact,rev_full),],file.path(out,"Figure5D_compact_feature_order.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+write.csv(data.frame(Shared_increase_all=sum(shared&fc2>0),
+                     Shared_decrease_all=sum(shared&fc2<0),
+                     Complete_increase=length(rank_up),
+                     Strict_attenuation_complete=length(rev_full),
+                     Other_complete_decrease=sum(full&fc2<0&!reverse),
+                     Full_panel_rows=length(rank_up)+length(rev_full),
+                     Compact_panel_rows=length(up_compact)+length(rev_full)),
+          file.path(out,"Figure5D_V3_panel_counts.csv"),row.names=FALSE)
+
+profile_export <- function(up,rv,stem) {
+  ix <- c(up,rv)
+  d <- data.frame(new_audit[ix,,drop=FALSE],
+                  setNames(as.data.frame(group_mean[ix,,drop=FALSE]),
+                           paste0(group_lab,"_mean_Z")),
+                  setNames(as.data.frame(group_sd[ix,,drop=FALSE]),
+                           paste0(group_lab,"_SD_Z")),check.names=FALSE)
+  write.csv(d,file.path(out,paste0(stem,"_feature_data.csv")),
+            row.names=FALSE,fileEncoding="UTF-8")
+  z <- data.frame(ID=ids[ix],Display_ID=display_id[ix],
+                  Z[ix,,drop=FALSE],check.names=FALSE)
+  write.csv(z,file.path(out,paste0(stem,"_sample_Z.csv")),
+            row.names=FALSE,fileEncoding="UTF-8")
+  med <- if(length(up)) apply(group_mean[up,,drop=FALSE],2,median) else rep(NA_real_,4)
+  write.csv(data.frame(Group=group_lab,Median_of_feature_means=med,N_features=length(up)),
+            file.path(out,paste0(stem,"_increase_median.csv")),row.names=FALSE)
+}
+
+
+# ============================================================
+# D/E layout and data-driven class selection
+# ============================================================
+need(quant,"MS2subclass","Processed matrix")
+canon <- function(x) gsub("[^a-z0-9]","",tolower(trimws(as.character(x))))
+ba_class <- canon("Bile acids, alcohols and derivatives")
+is_ba <- !is.na(quant$MS2subclass) & canon(quant$MS2subclass)==ba_class
+ba <- which(is_ba & shared & fc2>0)
+# Reconcile with the approved C panel (5/11); do not silently choose a subset.
+print(data.frame(ID=ids[ba],Annotation=display_name[ba]))
+if(length(ba)!=5L)
+  stop("Expected five shared-increase bile acid subclass features from Figure 5C; review listed IDs.")
+ba_names <- c("Chenodeoxycholic acid","Hyodeoxycholic acid","Ursocholic acid",
+              "Deoxycholic acid","12-Ketodeoxycholic acid")
+ba_short <- c("CDCA","HDCA","UCA","DCA","12-KDCA")
+ba_match <- match(canon(ba_names),canon(display_name[ba]))
+if(anyNA(ba_match)||anyDuplicated(ba_match))
+  stop("Bile acid candidate names differ from approved labels. Review all five subclass IDs; do not force a name match.")
+ba <- ba[ba_match]
+# Count positive integrations only; raw missing is never reclassified as zero.
+ba_counts <- vapply(1:4,function(k)
+  rowSums(positive[ba,((k-1)*3+1):(k*3),drop=FALSE]),numeric(length(ba)))
+colnames(ba_counts) <- group_lab
+expected_ba <- matrix(c(2,3,3,3,3,2,3,3,0,1,3,3,0,0,3,3,0,0,3,3),5,byrow=TRUE)
+if(!all(ba_counts==expected_ba)) warning("Bile acid detection counts differ from earlier figure; actual data are used.")
+if(length(rank_up)!=27L || length(rev_full)!=1L || sum(full)!=32L ||
+   sum(shared)!=65L || sum(emergent)!=17L)
+  stop("Feature counts differ from the approved R31/V3 result (27 + 5 complete; 65 shared; 17 baseline-zero). Check input run.")
+# Explicit main display flags; retain V3 rank and full data.
+new_audit$Main_heatmap <- seq_along(ids) %in% c(rank_up,rev_full)
+new_audit$Figure5E <- seq_along(ids) %in% ba
+new_audit$Bile_short_label <- NA_character_
+new_audit$Bile_short_label[ba] <- ba_short
+new_audit$MS2subclass <- as.character(quant$MS2subclass)
+write.csv(new_audit[all65,],file.path(out,"Figure5D_shared_feature_audit.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+write.csv(new_audit[c(rank_up,rev_full),],file.path(out,"Figure5D_main_feature_order.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+write.csv(new_audit[c(rank_up,rev_full),],file.path(supp,"D_full_feature_order.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+write.csv(data.frame(new_audit[ba,],ba_counts,check.names=FALSE),
+          file.path(out,"Figure5E_feature_key.csv"),row.names=FALSE,fileEncoding="UTF-8")
+ba_long <- do.call(rbind,lapply(seq_along(ba),function(j) {
+  i <- ba[j]
+  data.frame(ID=ids[i],Short_label=ba_short[j],Putative_annotation=display_name[i],
+    Sample=s,Group=rep(group_lab,each=3),Raw_peak=as.numeric(r[i,]),
+    Raw_status=as.character(status[i,]),Processed=as.numeric(x[i,]),
+    Log2_model=as.numeric(Y[i,]),Row_Z_model=as.numeric(Z[i,]),
+    Row_Z_display=ifelse(positive[i,],Z[i,],NA_real_))
+}))
+write.csv(ba_long,file.path(out,"Figure5E_sample_data.csv"),row.names=FALSE,na="",fileEncoding="UTF-8")
+write.csv(data.frame(new_audit[det,],status[det,,drop=FALSE],check.names=FALSE),
+          file.path(supp,"All_baseline_zero_treatment_positive_features.csv"),row.names=FALSE)
+profile_export(rank_up,rev_full,"Figure5D_Main")
+profile_export(rank_up,rev_full,"Figure5D_Full")
+
+# ------------------- Physical layout, all dimensions in mm -------------------
+# Base graphics only. Set to "Arial" if available on the local Cairo device.
+FONT <- "sans"
+PT <- 8
+EXPORT_TIFF <- TRUE
+SHOW_TAGS <- TRUE
+EXPORT_MAIN_ARTWORK <- TRUE # Export manuscript panels and retained alternative layouts
+EXPORT_EXTRA_SUPPLEMENT <- TRUE # retain the earlier optional figures
+ink <- "#252525"
+zero_col <- "#BDBDBD"
+short_groups <- c("CON","LPS","2%","3%")
+# Base graphics coordinates increase downward to make physical placement explicit.
+canvas <- function(w,h) {
+  par(mar=rep(0,4),oma=rep(0,4),xpd=FALSE,family=FONT,
+      xaxs="i",yaxs="i",lend="butt",ljoin="mitre")
+  plot.new()
+  plot.window(xlim=c(0,w),ylim=c(h,0),xaxs="i",yaxs="i")
+}
+T <- function(x,y,label,pt=7.5,adj=c(.5,.5),font=1,col=ink,srt=0,family=FONT) {
+  text(x,y,labels=label,cex=pt/PT,adj=adj,font=font,col=col,srt=srt,family=family)
+}
+R <- function(x,y,w,h,col,border=NA,lwd=.35) {
+  rect(x,y,x+w,y+h,col=col,border=border,lwd=lwd)
+}
+L <- function(x,y,col=ink,lwd=.7,lty=1) lines(x,y,col=col,lwd=lwd,lty=lty)
+P <- function(x,y,col,cex=.63,pch=16) points(x,y,pch=pch,cex=cex,col=col)
+TAG <- function(x,y,s,on=TRUE) if(on) T(x,y,s,13,adj=c(0,.5),family="serif")
+text_width <- function(s,pt=7.3) strwidth(s,cex=pt/PT,units="user")
+# For long annotations use traceable display ID rather than a misleading truncated molecule.
+main_label <- function(i,maxw,pt=7.4) {
+  nm <- display_name[i]
+  if(i %in% rev_full) nm <- paste0("PC-related feature (",display_id[i],")")
+  if(text_width(nm,pt)>maxw) nm <- paste0(display_id[i]," (see feature key)")
+  nm
+}
+group_header <- function(x,y,cw) {
+  for(k in 1:4) {
+    x0 <- x+(k-1)*3*cw
+    T(x0+1.5*cw,y,short_groups[k],7.2)
+    R(x0,y+1.8,3*cw,1.25,group_col[k],"white")
+  }
+}
+# Heatmap cell has explicit physical width and height. All 12 original samples retained.
+heat_rows <- function(ix,x,y,cw,rh,label_x,max_label_width,kind="D",gap=0) {
+  for(j in seq_along(ix)) {
+    i <- ix[j]
+    yy <- y+(j-1)*rh+ifelse(kind=="D" & i%in%rev_full,gap,0)
+    for(k in 1:12) {
+      xx <- x+(k-1)*cw
+      fill <- zcolour(Z[i,k])
+      if(kind=="E") {
+        if(status[i,k]=="Zero") fill <- zero_col
+        if(status[i,k]=="Missing") fill <- "#FFFFFF"
+      }
+      R(xx,yy,cw,rh,fill,"#FFFFFF",.45)
+      if(kind=="E" && status[i,k]=="Missing") {
+        rect(xx,yy,xx+cw,yy+rh,border="#B0B0B0",lwd=.45)
+        L(xx+c(.65,cw-.65),yy+c(.65,rh-.65),"#525252",.65)
+        L(xx+c(.65,cw-.65),yy+c(rh-.65,.65),"#525252",.65)
+      }
+    }
+    nm <- if(kind=="D") main_label(i,max_label_width) else ba_short[match(i,ba)]
+    T(label_x,yy+rh/2,nm,7.4,adj=c(0,.5))
+  }
+}
+zlegend <- function(x,y,with_status=FALSE) {
+  w <- 21; xx <- seq(x,x+w,length.out=202)
+  for(k in 1:201) R(xx[k],y,xx[k+1]-xx[k],1.65,zpal[k])
+  rect(x,y,x+w,y+1.65,border="#9C9C9C",lwd=.4)
+  T(c(x,x+w/2,x+w),rep(y+3.5,3),c("-2","0","2"),6.7)
+  T(x+w+2,y+.83,"Row Z-score (clipped)",7,adj=c(0,.5))
+  if(with_status) {
+    R(x+52,y-.15,2.4,2.0,zero_col)
+    T(x+55.5,y+.85,"Raw zero",7,adj=c(0,.5))
+    R(x+72,y-.15,2.4,2.0,"white","#B0B0B0")
+    L(x+72+c(.5,1.9),y+c(.25,1.45),"#525252",.65)
+    L(x+72+c(.5,1.9),y+c(1.45,.25),"#525252",.65)
+    T(x+75.5,y+.85,"Raw missing",7,adj=c(0,.5))
+  }
+}
+# D: all 27 complete increases + 1 strict attenuation. No LOO digits on main art.
+heat_D <- function(up,rv,x=0,y=0,show_tag=TRUE,header=TRUE,legend=TRUE) {
+  ix <- c(up,rv); cw <- 3.0; rh <- 2.85
+  hx <- x+8; hy <- y+12; gap <- 1.05
+  if(header) {
+    TAG(x+1,y+2.8,"D",show_tag)
+    T(x+9,y+2.8,"Shared extracellular responses",8.2,adj=c(0,.5),font=2)
+    group_header(hx,y+7,cw)
+    T(x+46,y+7.5,"Putative annotations",7.0,adj=c(0,.5))
+  }
+  heat_rows(ix,hx,hy,cw,rh,x+46,61,kind="D",gap=gap)
+  if(length(up)) R(hx-1.6,hy,.8,length(up)*rh,red)
+  if(length(rv)) R(hx-1.6,hy+length(up)*rh+gap,.8,length(rv)*rh,blue)
+  end <- hy+length(ix)*rh+gap
+  if(legend) zlegend(hx,end+2.6,FALSE)
+  invisible(end)
+}
+# E: same R31 Z as D, with zeros/missing masked for DISPLAY ONLY.
+heat_E <- function(x=0,y=0,show_tag=TRUE,header=TRUE,legend=TRUE) {
+  TAG(x+1,y+2.8,"E",show_tag)
+  T(x+9,y+2.8,"Bile acid-related features",8.2,adj=c(0,.5),font=2)
+  hx <- x+8; cw <- 3.0; rh <- 3.0
+  if(header) {
+    group_header(hx,y+7,cw)
+    T(x+46,y+7.5,"Putative annotations",7.0,adj=c(0,.5))
+  }
+  hy <- y+if(header) 12 else 6
+  heat_rows(ba,hx,hy,cw,rh,x+46,61,kind="E")
+  if(legend) zlegend(hx,hy+length(ba)*rh+2.5,TRUE)
+}
+# D2: matching feature set; common scale includes all SD endpoints.
+profile_limits <- function(up,rv) {
+  m <- max(c(2,abs(group_mean[up,,drop=FALSE]),
+       abs(group_mean[rv,,drop=FALSE])+group_sd[rv,,drop=FALSE]),na.rm=TRUE)
+  lim <- ceiling(m*2)/2
+  c(-lim,lim)
+}
+profile <- function(up,rv,x,y,w,h,which=c("up","pc"),label_axis=TRUE) {
+  which <- match.arg(which); yl <- profile_limits(up,rv)
+  # x/y are the origin of the complete profile panel; axes are fixed physical margins.
+  left <- x+11.0; right <- x+w-2
+  top <- y+8; bottom <- y+h-6
+  xp <- seq(left+3,right-3,length.out=4)
+  fy <- function(v) bottom-(v-yl[1])/diff(yl)*(bottom-top)
+  L(c(left,left,right),c(top,bottom,bottom),lwd=.8)
+  L(c(left,right),rep(fy(0),2),"#A0A0A0",.65,2)
+  ticks <- pretty(yl,4); ticks <- ticks[ticks>=yl[1]&ticks<=yl[2]]
+  for(t in ticks) {
+    L(c(left-1,left),rep(fy(t),2),lwd=.55)
+    T(left-1.5,fy(t),format(t,trim=TRUE),7,adj=c(1,.5))
+  }
+  if(label_axis) T(x+2,(top+bottom)/2,"Mean row Z-score",7.1,srt=90)
+  for(k in 1:4) T(xp[k],bottom+2.4,c("CON","LPS","2%","3%")[k],7.1)
+  if(which=="up") {
+    T((left+right)/2,y+1.9,"Shared increases",8.0,font=2,col=red)
+    T((left+right)/2,y+5.0,paste0(length(up)," complete features"),6.9)
+    for(i in up) L(xp,fy(group_mean[i,]),adjustcolor(red,alpha.f=.27),.8)
+    med <- apply(group_mean[up,,drop=FALSE],2,median)
+    L(xp,fy(med),red,1.9); P(xp,fy(med),red)
+  } else {
+    T((left+right)/2,y+1.9,"PC signal attenuation",8.0,font=2,col=blue)
+    T((left+right)/2,y+5.0,"1 feature; mean +/- SD",6.9)
+    for(i in rv) {
+      mm <- group_mean[i,]; ss <- group_sd[i,]
+      L(xp,fy(mm),blue,1.6)
+      for(k in 1:4) {
+        L(rep(xp[k],2),fy(c(mm[k]-ss[k],mm[k]+ss[k])),blue,.8)
+        L(xp[k]+c(-.8,.8),rep(fy(mm[k]-ss[k]),2),blue,.8)
+        L(xp[k]+c(-.8,.8),rep(fy(mm[k]+ss[k]),2),blue,.8)
+      }
+      P(xp,fy(mm),blue)
+    }
+  }
+}
+draw_combined_DE <- function() {
+  canvas(180,130)
+  heat_D(rank_up,rev_full,legend=FALSE,show_tag=SHOW_TAGS)
+  # E directly below D, identical sample order and column widths. Shared group header.
+  heat_E(y=97,header=FALSE,legend=FALSE,show_tag=SHOW_TAGS)
+  zlegend(8,122,TRUE)
+  profile(rank_up,rev_full,111,3,68,43,"up")
+  profile(rank_up,rev_full,111,49,68,27,"pc")
+  T(148,47.0,"Thin: feature means; thick: median",6.6)
+}
+draw_D_independent <- function() {
+  canvas(180,96)
+  heat_D(rank_up,rev_full,legend=TRUE,show_tag=SHOW_TAGS)
+  profile(rank_up,rev_full,111,1,68,38,"up")
+  profile(rank_up,rev_full,111,41,68,23,"pc")
+  T(148,39.8,"Thin: feature means; thick: median",6.4)
+}
+draw_D1_main <- function() {
+  canvas(110,102)
+  heat_D(rank_up,rev_full,show_tag=SHOW_TAGS)
+}
+draw_D2_main <- function() {
+  canvas(68,86)
+  profile(rank_up,rev_full,0,1,68,43,"up")
+  T(37,45.5,"Thin: feature means; thick: median",6.7)
+  profile(rank_up,rev_full,0,48,68,27,"pc")
+}
+draw_E_independent <- function() {
+  canvas(86,40)
+  heat_E(show_tag=SHOW_TAGS,legend=FALSE)
+  zlegend(8,29.5,FALSE)
+  R(8,35.4,2.4,2.0,zero_col)
+  T(11.6,36.4,"Raw zero",7,adj=c(0,.5))
+  R(38,35.4,2.4,2.0,"white","#B0B0B0")
+  L(38+c(.5,1.9),35.4+c(.5,1.5),"#525252",.65)
+  L(38+c(.5,1.9),35.4+c(1.5,.5),"#525252",.65)
+  T(41.6,36.4,"Raw missing",7,adj=c(0,.5))
+}
+draw_full_D <- function() {
+  h <- 12+(length(rank_up)+length(rev_full))*2.85+1.05+9
+  canvas(180,h)
+  heat_D(rank_up,rev_full,show_tag=FALSE)
+  profile(rank_up,rev_full,111,3,68,39,"up")
+  T(148,43,"Thin: feature means; thick: median",6.8)
+  profile(rank_up,rev_full,111,49,68,39,"pc")
+}
+# Supplementary scatter: positive original integrations use the matched processed
+# log2 intensity. Zero/missing are drawn in a separate status band, never at y=0.
+draw_bile_scatter <- function() {
+  canvas(180,57)
+  T(90,3,"Bile acid-related features (putative)",8.5,font=2)
+  for(j in seq_along(ba)) {
+    i <- ba[j]; ox <- 2+(j-1)*35.5
+    left <- ox+7.5; right <- ox+34
+    yp <- c(10,37)
+    yy <- Y[i,positive[i,]]
+    yr <- range(yy)
+    pad <- max(diff(yr)*.12,.15)
+    yr <- yr+c(-pad,pad)
+    fy <- function(v) yp[2]-(v-yr[1])/diff(yr)*diff(yp)
+    xp <- seq(left+2,right-2,length.out=4)
+    T((left+right)/2,7,ba_short[j],8,font=2)
+    L(c(left,left,right),c(yp[1],yp[2],yp[2]),lwd=.65)
+    ticks <- pretty(yr,3); ticks <- ticks[ticks>=yr[1]&ticks<=yr[2]]
+    for(t in ticks) {
+      L(c(left-.7,left),rep(fy(t),2),lwd=.4)
+      T(left-1,fy(t),format(t,trim=TRUE),6.6,adj=c(1,.5))
+    }
+    for(k in 1:12) {
+      g <- ceiling(k/3); xx <- xp[g]+c(-1.15,0,1.15)[(k-1)%%3+1]
+      if(positive[i,k]) points(xx,fy(Y[i,k]),pch=21,bg=group_col[g],col=ink,cex=.75,lwd=.65)
+      else points(xx,41,pch=if(status[i,k]=="Zero") 1 else 4,
+                  col="#555555",cex=.7,lwd=.75)
+    }
+    L(c(left,right),rep(39,2),"#B0B0B0",.6,2)
+    T(xp,rep(46,4),c("CON","LPS","2%","3%"),6.7)
+  }
+  T(1.7,23,"log2(processed + 1)",7,srt=90)
+  T(90,52,"Separate status band: open circle = raw zero; cross = raw missing",7.2)
+}
+# Vector Cairo PDF and optional 600 dpi raster copies.
+export_plot <- function(folder,stem,w,h,draw) {
+  f <- file.path(folder,stem)
+  if(!capabilities("cairo")) stop("Cairo support is required for final PDF export.")
+  grDevices::cairo_pdf(paste0(f,".pdf"),width=w/25.4,height=h/25.4,
+                       pointsize=PT,family=FONT,bg="white")
+  tryCatch(draw(),finally=grDevices::dev.off())
+  grDevices::png(paste0(f,".png"),width=w,height=h,units="mm",res=600,
+                 pointsize=PT,type="cairo",bg="white")
+  tryCatch(draw(),finally=grDevices::dev.off())
+  if(EXPORT_TIFF && (identical(folder,pub) || identical(folder,supp))) {
+    grDevices::tiff(paste0(f,".tiff"),width=w,height=h,units="mm",res=600,
+                    compression="lzw",pointsize=PT,type="cairo",bg="white")
+    tryCatch(draw(),finally=grDevices::dev.off())
+  }
+}
+
+# ============================================================
+# Supplementary heatmaps: final manuscript style
+# ============================================================
+# Use the exact existing all65/main/det indices and model Z values.
+# No new normalization, statistics, ranking, or imputation.
+# Each pair uses identical row order. LOO remains in the audit CSV only.
+# Draw full original annotation if it fits; never truncate a chemical name.
+# Long names use traceable display IDs and a complete exported feature key.
+SUPP_W <- 145
+SUPP_ROW <- 2.85
+SUPP_CELL <- 3.0
+SUPP_X <- 8
+SUPP_Y <- 17
+SUPP_GAP <- 1.05
+SUPP_LABEL_X <- SUPP_X+12*SUPP_CELL+2
+SUPP_NAME_PT <- 7.4
+supp_code <- display_id
+supp_code[all65[!nzchar(supp_code[all65])]] <-
+  sprintf("S%02d",which(!nzchar(supp_code[all65])))
+supp_label <- display_name
+# Keep a recognizable PC label while retaining the original library annotation.
+supp_label[rev_full] <- paste0(display_name[rev_full]," (",display_id[rev_full],")")
+# Choose labels once using the same Cairo PDF font/physical coordinate system
+# as the actual artwork. Identical names in all exported supplement panels.
+measure_file <- tempfile(fileext=".pdf")
+if(!capabilities("cairo")) stop("Cairo support is required for final PDF export.")
+grDevices::cairo_pdf(measure_file,width=SUPP_W/25.4,height=40/25.4,
+                     pointsize=PT,family=FONT,bg="white")
+tryCatch({
+  canvas(SUPP_W,40)
+  for(i in all65) {
+    mark <- if(reverse[i]) " *" else ""
+    nm <- paste0(supp_label[i],mark)
+    if(text_width(nm,SUPP_NAME_PT)>SUPP_W-SUPP_LABEL_X-4) {
+      nm <- paste0(supp_code[i],mark)
+    }
+    supp_label[i] <- nm
+  }
+},finally={
+  grDevices::dev.off()
+  unlink(measure_file)
+})
+supp_key <- data.frame(
+  Supplement_row=seq_along(all65),
+  Display_label=supp_label[all65],
+  Supplement_ID=supp_code[all65],
+  new_audit[all65,,drop=FALSE],
+  check.names=FALSE)
+write.csv(supp_key,file.path(supp,"Supplement_heatmap_feature_key.csv"),
+          row.names=FALSE,fileEncoding="UTF-8")
+# Also retain exact per-sample values and raw status in the supplement folder.
+supp_samples <- do.call(rbind,lapply(all65,function(i) {
+  data.frame(ID=ids[i],Display_label=supp_label[i],
+    Putative_annotation=display_name[i],Sample=s,
+    Group=rep(group_lab,each=3),Raw_peak=as.numeric(r[i,]),
+    Raw_status=as.character(status[i,]),
+    Processed=as.numeric(x[i,]),Log2_model=as.numeric(Y[i,]),
+    Row_Z_model=as.numeric(Z[i,]),check.names=FALSE)
+}))
+write.csv(supp_samples,file.path(supp,"Supplement_all_shared_sample_data.csv"),
+          row.names=FALSE,na="",fileEncoding="UTF-8")
+
+supp_geometry <- function(ix) {
+  d <- direction[ix]
+  shift <- if(length(ix)>1L)
+    cumsum(c(0,as.integer(d[-1]!=d[-length(d)])))*SUPP_GAP else rep(0,length(ix))
+  yy <- SUPP_Y+(seq_along(ix)-1)*SUPP_ROW+shift
+  list(y=yy,end=tail(yy,1)+SUPP_ROW,d=d)
+}
+supp_height <- function(ix) supp_geometry(ix)$end+24
+supp_overlay_symbol <- function(xx,yy,kind) {
+  points(xx,yy,pch=if(kind=="Zero") 1 else 4,
+         col="#525A62",cex=.58,lwd=.7)
+}
+supp_draw <- function(ix,kind=c("abundance","status"),title,overlay=FALSE) {
+  kind <- match.arg(kind)
+  stopifnot(length(ix)>0L, all(ix %in% all65), !anyDuplicated(ix))
+  g <- supp_geometry(ix)
+  hh <- supp_height(ix)
+  canvas(SUPP_W,hh)
+  T(SUPP_X,3.5,title,8.8,adj=c(0,.5),font=2)
+  # Red/blue side-strip meanings stated explicitly, with actual row counts.
+  nup <- sum(g$d=="Shared increase")
+  ndn <- sum(g$d=="Shared decrease")
+  kx <- SUPP_X
+  if(nup>0) {
+    R(kx,7.0,2.2,1.7,red)
+    T(kx+3.2,7.85,paste0("Shared increases (",nup,")"),7.1,adj=c(0,.5))
+    kx <- kx+43
+  }
+  if(ndn>0) {
+    R(kx,7.0,2.2,1.7,blue)
+    T(kx+3.2,7.85,paste0("Shared decreases (",ndn,")"),7.1,adj=c(0,.5))
+  }
+  # Standalone supplementary panels retain a compact, explicit group header.
+  group_header(SUPP_X,12,SUPP_CELL)
+  for(j in seq_along(ix)) {
+    i <- ix[j]; yy <- g$y[j]
+    for(k in 1:12) {
+      xx <- SUPP_X+(k-1)*SUPP_CELL
+      st <- status[i,k]
+      # Preserve original model-based Z and original zero/missing overlays.
+      # The status-only panel uses independent categorical colors.
+      fill <- if(kind=="abundance") zcolour(Z[i,k]) else
+        switch(st,Positive=spal["Positive"],Zero=zero_col,Missing="#FFFFFF")
+      R(xx,yy,SUPP_CELL,SUPP_ROW,fill,"#FFFFFF",.45)
+      if(kind=="abundance" && overlay && st!="Positive")
+        supp_overlay_symbol(xx+SUPP_CELL/2,yy+SUPP_ROW/2,st)
+      if(kind=="status" && st=="Missing") {
+        rect(xx,yy,xx+SUPP_CELL,yy+SUPP_ROW,border="#B0B0B0",lwd=.45)
+        supp_overlay_symbol(xx+SUPP_CELL/2,yy+SUPP_ROW/2,"Missing")
+      }
+    }
+    T(SUPP_LABEL_X,yy+SUPP_ROW/2,supp_label[i],SUPP_NAME_PT,adj=c(0,.5))
+  }
+  # Exactly the same narrow side strips as manuscript D.
+  for(dd in unique(g$d)) {
+    jj <- which(g$d==dd)
+    R(SUPP_X-1.6,min(g$y[jj]),.8,
+      max(g$y[jj])+SUPP_ROW-min(g$y[jj]),if(dd=="Shared increase") red else blue)
+  }
+  y0 <- g$end
+  observed <- unique(as.vector(status[ix,,drop=FALSE]))
+  if(kind=="abundance") {
+    # Same size and palette as the original V6 main color bar.
+    xx <- seq(SUPP_X,SUPP_X+21,length.out=202)
+    for(k in seq_len(201)) R(xx[k],y0+2.8,xx[k+1]-xx[k],1.65,zpal[k])
+    rect(SUPP_X,y0+2.8,SUPP_X+21,y0+4.45,border="#9C9C9C",lwd=.4)
+    T(c(SUPP_X,SUPP_X+10.5,SUPP_X+21),rep(y0+6.4,3),c("-2","0","2"),6.7)
+    T(SUPP_X+23,y0+3.6,"Row Z-score",7,adj=c(0,.5))
+    if(overlay) {
+      lx <- SUPP_X
+      if("Zero" %in% observed) {
+        supp_overlay_symbol(lx+1,y0+10.5,"Zero")
+        T(lx+3,y0+10.5,"Raw zero",7,adj=c(0,.5))
+        lx <- lx+27
+      }
+      if("Missing" %in% observed) {
+        supp_overlay_symbol(lx+1,y0+10.5,"Missing")
+        T(lx+3,y0+10.5,"Raw missing",7,adj=c(0,.5))
+      }
+      T(SUPP_X,y0+14.3,"Colors show processed model input, not raw peak areas.",6.8,adj=c(0,.5))
+    }
+  } else {
+    lx <- SUPP_X
+    for(st in c("Positive","Zero","Missing")) {
+      if(!st %in% observed) next
+      fill <- switch(st,Positive=spal["Positive"],Zero=zero_col,Missing="#FFFFFF")
+      R(lx,y0+3.0,2.3,2.3,fill,if(st=="Missing") "#B0B0B0" else NA)
+      if(st=="Missing") supp_overlay_symbol(lx+1.15,y0+4.15,"Missing")
+      T(lx+3.3,y0+4.15,paste("Raw",tolower(st)),7,adj=c(0,.5))
+      lx <- lx+32
+    }
+    T(SUPP_X,y0+9.0,"Raw peak integration status, not absolute chemical presence or absence.",6.8,adj=c(0,.5))
+  }
+  if(any(reverse[ix]))
+    T(SUPP_X,y0+18.1,"* LPS-associated increase and shared decrease (all three contrasts pass FDR/FC).",
+      6.8,adj=c(0,.5))
+  T(SUPP_X,y0+21.6,"2% / 3%: LPS + respective BF-DCFS concentration.",6.8,adj=c(0,.5))
+}
+export_supp_heat <- function(stem,ix,kind,title,overlay=FALSE) {
+  export_plot(supp,stem,SUPP_W,supp_height(ix),
+              function() supp_draw(ix,kind,title,overlay))
+}
+# Two principal supplementary figures, same row order and sample order.
+export_supp_heat("Supplement_all_shared_abundance",all65,"abundance",
+                 "Shared extracellular responses",overlay=TRUE)
+export_supp_heat("Supplement_all_shared_raw_status",all65,"status",
+                 "Raw peak integration status")
+# Retain earlier optional heatmaps, but render them in the same style as well.
+if(EXPORT_EXTRA_SUPPLEMENT) {
+  export_supp_heat("Supplement_complete_shared_abundance",main,"abundance",
+                   "Complete shared extracellular responses")
+  export_supp_heat("Supplement_shared_baseline_zero_detection",det,"status",
+                   "Treatment-associated raw detection")
+}
+writeLines(c(
+  "Supplementary heatmaps | V7",
+  "All 65 shared differential features (60 shared increases, 5 shared decreases).",
+  "Shared = both treatment-vs-LPS comparisons meet the original FDR and FC criteria in the same direction.",
+  "The abundance and raw-status panels use identical feature/sample order.",
+  "Colors in the abundance panel are row Z-scores of log2(processed intensity+1), clipped at +/-2 for visualization.",
+  "Open circles mark raw zero; crosses mark raw missing, if present. Original zeros/missing remain distinct from processed model inputs.",
+  "The raw status panel depicts positive/zero/missing raw peak integration, not absolute chemical presence/absence or concentration.",
+  "Side strips denote shared increase/decrease; asterisk denotes strict LPS-associated increase and shared decrease.",
+  "All names are putative library annotations. Long names are represented by traceable IDs in Supplement_heatmap_feature_key.csv.",
+  "LOO is retained in feature key/audit but is not printed on the heatmap.",
+  "Main figure is unchanged: 27 complete shared increases and one strict complete attenuation feature (R01).",
+  "No new statistical fitting, rescaling, feature selection, or chemical identification."
+),file.path(supp,"Supplement_heatmap_legend_and_notes.txt"),useBytes=TRUE)
+
+if(EXPORT_MAIN_ARTWORK) {
+  export_plot(pub,"Figure5D_E_Combined_180mm",180,130,draw_combined_DE)
+  export_plot(pub,"Figure5D_FullMain",180,96,draw_D_independent)
+  export_plot(pub,"Figure5D1_Heatmap_Main27",110,102,draw_D1_main)
+  export_plot(pub,"Figure5D2_Profiles_Main27",68,86,draw_D2_main)
+  export_plot(pub,"Figure5E_Bile_acid_heatmap",86,40,draw_E_independent)
+}
+if(EXPORT_EXTRA_SUPPLEMENT) {
+  export_plot(supp,"Figure5D_Full_27plus1",180,
+              12+(length(rank_up)+length(rev_full))*2.85+1.05+9,draw_full_D)
+  export_plot(supp,"Figure5E_Bile_acid_sample_scatter",180,57,draw_bile_scatter)
+}
+# Supplement detection counts and full precision model/raw/status data.
+write.csv(data.frame(ID=ids[ba],Short_label=ba_short,ba_counts,check.names=FALSE),
+          file.path(supp,"Figure5E_raw_positive_counts.csv"),row.names=FALSE)
+writeLines(c(
+ "Figure 5 D/E V7 | R31 analysis and A-C unchanged.",
+ "D: all 27 complete shared increases are shown in the main panel, with the original V5 visual style retained; all strict complete attenuation features are also shown.",
+ "Both D heatmap and red profile use exactly the same 27 feature IDs. The full 32 complete shared features (27 increases, 5 decreases) remain available in supplements.",
+ "Thin lines: feature-specific group means; thick red line: median across displayed feature means, not independent biological replicates.",
+ "Blue line: one putative PC feature, mean +/- sample SD (n=3/group). Its LOO results remain in audit. No claim of membrane repair.",
+ "E: all five shared increases assigned to Bile acids, alcohols and derivatives; not all 11 measured members. Compound identities are putative.",
+ "D and E use identical row Z-score definition: sample-SD standardization of log2(processed intensity+1) across all 12 biological samples. Values clipped only for display.",
+ "E raw zero = gray; missing integration = white crossed cell. These are masks on the model-based Z matrix, not a new imputation or rescaling. Even colored positive cells may have Z values influenced by processed values from zero/missing samples.",
+ "Raw zero is not proof of chemical absence or a validated LOD. No fold change is inferred directly from heatmap color.",
+ "All LOO, FDR, FC, MS2 scores, feature IDs, model intensities and original integration status retained in CSV. LOO is not shown on main art.",
+ "No attribution of chemical origin, host intracellular metabolism, or causal link to FABP6/SLC51A/B.",
+ "CON = control; 2%/3% = LPS + respective BF-DCFS concentration.",
+ "Optional main dimensions: D/E combined 180 x 130 mm; D standalone 180 x 96 mm; D1 110 x 102 mm; D2 68 x 86 mm; E 86 x 40 mm.",
+ "Supplement heatmaps now use the main figure style; LOO columns removed from the artwork only.",
+ "Main artwork export is enabled by default in this release; standalone drawing functions are unchanged.",
+ "All panels are alternative placements; do not include duplicated D/E panels in the same manuscript figure.",
+ paste("Input:",files)),file.path(out,"Figure5_DE_V7_methods_and_limits.txt"))
+cat("\nMain artwork: ",pub,"\nSupplementary: ",supp,"\n",sep="")

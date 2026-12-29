@@ -1,0 +1,281 @@
+# Chemical composition and shared chemical subclass responses (Figure S13: C2 output)
+# Standalone redraw of R31_AP_class_shared_signatures.csv / .xlsx.
+# No statistical reanalysis, no chemistry-specific prioritization.
+# Open in RStudio, click Source, select the input file and output folder.
+
+local({
+  # 0. Settings
+  TOP_SUBCLASS <- 8L   # Include all ties at the count cutoff.
+  BASE_SIZE <- 9
+  DPI <- 600
+  WIDTH_MM <- 180
+  HEIGHT_C1 <- 84
+  HEIGHT_C2 <- 96
+  HEIGHT_COMBINED <- 176
+  TAG_C1 <- "C1"       # Set to NULL if adding letters in layout software.
+  TAG_C2 <- "C2"
+  palette <- c(Increased = "#D95F59", Decreased = "#4C87B5")
+
+  pkgs <- c("ggplot2", "patchwork")
+  missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(missing))
+    stop("Missing local R packages: ", paste(missing, collapse = ", "))
+  suppressPackageStartupMessages(library(ggplot2))
+  if (length(TOP_SUBCLASS) != 1L || !is.finite(TOP_SUBCLASS) ||
+      TOP_SUBCLASS < 1L || TOP_SUBCLASS != floor(TOP_SUBCLASS))
+    stop("TOP_SUBCLASS must be a positive integer.")
+
+  # 1. Select the original R31 chemical class summary.
+  message("Select R31_AP_class_shared_signatures.csv (or XLSX equivalent).")
+  input <- file.choose()
+  ext <- tolower(tools::file_ext(input))
+  if (ext %in% c("xlsx", "xls")) {
+    if (!requireNamespace("readxl", quietly = TRUE))
+      stop("Excel input requires the existing readxl package.")
+    dat <- as.data.frame(readxl::read_excel(input, sheet = 1))
+  } else if (ext %in% c("csv", "tsv")) {
+    dat <- read.table(input, header = TRUE,
+      sep = if (ext == "csv") "," else "\t",
+      quote = "\"", comment.char = "", check.names = FALSE,
+      stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM")
+  } else stop("Select a CSV, TSV, XLS or XLSX table.")
+  names(dat) <- trimws(sub("^\ufeff", "", names(dat)))
+  required <- c("PathwayID", "Pathway", "Level1", "Measured",
+                "Shared_up", "Shared_down", "Up_both_FDR", "Down_both_FDR")
+  if (!nrow(dat) || anyDuplicated(names(dat)) ||
+      !all(required %in% names(dat)))
+    stop("Wrong input table. Required fields: ", paste(required, collapse = ", "))
+  for (nm in c("PathwayID", "Pathway", "Level1")) {
+    dat[[nm]] <- trimws(as.character(dat[[nm]]))
+    if (anyNA(dat[[nm]]) || any(!nzchar(dat[[nm]])))
+      stop("Missing chemical annotation field: ", nm)
+  }
+  if (anyDuplicated(dat$PathwayID) ||
+      anyDuplicated(dat[c("Level1", "Pathway")]))
+    stop("Duplicate chemical category identifiers.")
+  levels_expected <- c("MS2superclass", "MS2class", "MS2subclass")
+  if (!setequal(unique(dat$Level1), levels_expected))
+    stop("The original table must include all three R31 classification levels.")
+
+  count_cols <- c("Measured", "Shared_up", "Shared_down",
+                  "Up_both_FDR", "Down_both_FDR")
+  for (nm in count_cols) {
+    z <- suppressWarnings(as.numeric(as.character(dat[[nm]])))
+    if (any(!is.finite(z) | z < 0 | z != floor(z)))
+      stop("Invalid nonnegative integer count: ", nm)
+    dat[[nm]] <- z
+  }
+  if (any(dat$Measured <= 0 |
+          dat$Shared_up + dat$Shared_down > dat$Measured |
+          dat$Up_both_FDR > dat$Shared_up |
+          dat$Down_both_FDR > dat$Shared_down))
+    stop("Inconsistent R31 category counts.")
+  dat$Strict_total <- dat$Up_both_FDR + dat$Down_both_FDR
+  dat$Strict_up_fraction <- dat$Up_both_FDR / dat$Measured
+  dat$Strict_down_fraction <- dat$Down_both_FDR / dat$Measured
+  dat$Strict_total_fraction <- dat$Strict_total / dat$Measured
+
+  # 2. C1: all annotated superclass categories with >=1 shared strict DMF.
+  # Strict = both treatment vs LPS contrasts pass the original R31 FDR/FC
+  # thresholds, in the same direction. No post-hoc chemical preferences.
+  sup_all <- dat[dat$Level1 == "MS2superclass", , drop = FALSE]
+  sup <- sup_all[sup_all$Strict_total > 0, , drop = FALSE]
+  sup <- sup[order(-sup$Strict_total, sup$Pathway), , drop = FALSE]
+  if (!nrow(sup)) stop("No shared strict DMFs in the superclass table.")
+  total_up <- sum(sup$Up_both_FDR)
+  total_down <- sum(sup$Down_both_FDR)
+  total <- total_up + total_down
+
+  # 3. C2: rank subclasses by number of shared strict DMFs.
+  # Retain ties at the boundary, never select classes by biological preference.
+  # Exclude zero-hit subclasses only from this compact plot; retain all in audit.
+  sub_all <- dat[dat$Level1 == "MS2subclass", , drop = FALSE]
+  sub_all <- sub_all[order(-sub_all$Strict_total, sub_all$Pathway), , drop = FALSE]
+  sub_pos <- sub_all[sub_all$Strict_total > 0, , drop = FALSE]
+  if (!nrow(sub_pos)) stop("No shared strict DMFs with subclass annotation.")
+  cutoff <- sub_pos$Strict_total[min(TOP_SUBCLASS, nrow(sub_pos))]
+  sub <- sub_pos[sub_pos$Strict_total >= cutoff, , drop = FALSE]
+  sub_all$Selected_for_C2 <- sub_all$PathwayID %in% sub$PathwayID
+  sub_total <- sum(sub_all$Strict_total)
+  if (sub_total > total)
+    stop("Subclass counts exceed superclass counts; inspect classification overlap.")
+  coverage <- do.call(rbind, lapply(levels_expected, function(lvl) {
+    z <- dat[dat$Level1 == lvl, , drop = FALSE]
+    data.frame(Level = lvl, Categories = nrow(z), Measured = sum(z$Measured),
+      Shared_increased = sum(z$Up_both_FDR),
+      Shared_decreased = sum(z$Down_both_FDR),
+      Shared_total = sum(z$Strict_total))
+  }))
+  print(coverage, row.names = FALSE)
+  message("C1 shared superclass features: ", total, " (", total_up,
+          " increased; ", total_down, " decreased).")
+  message("C2: ", nrow(sub), " subclasses; minimum selected strict count = ", cutoff)
+  print(sub[, c("Pathway", "Measured", "Up_both_FDR",
+                "Down_both_FDR", "Strict_total")], row.names = FALSE)
+
+  # 4. Choose destination manually (Windows folder dialog; other platforms path).
+  message("Select output folder for Figure 5C.")
+  parent <- if (.Platform$OS.type == "windows") {
+    utils::choose.dir(default = dirname(input),
+                      caption = "Select Figure 5C output folder")
+  } else readline("Enter the output folder path: ")
+  if (length(parent) != 1L || is.na(parent) || !nzchar(parent) ||
+      !dir.exists(parent)) stop("No valid output folder selected.")
+  out <- tempfile(pattern = paste0("Figure5C_Chemical_Classes_",
+          format(Sys.time(), "%Y%m%d_%H%M%S"), "_"), tmpdir = parent)
+  if (!dir.create(out)) stop("Cannot create output folder.")
+
+  # 5. Publication graphics
+  wrap_name <- function(x, width = 34L) {
+    vapply(x, function(a) paste(strwrap(a, width = width), collapse = "\n"),
+           character(1), USE.NAMES = FALSE)
+  }
+  common_theme <- function() {
+    theme_classic(base_size = BASE_SIZE, base_family = "sans") +
+      theme(axis.line = element_line(colour = "#20252A", linewidth = .35),
+        axis.ticks = element_line(colour = "#20252A", linewidth = .25),
+        axis.ticks.length = grid::unit(1.2, "mm"),
+        axis.text = element_text(size = 8, colour = "#20252A"),
+        axis.text.y = element_text(lineheight = .95, margin = margin(r = 4)),
+        axis.title = element_text(size = 9, colour = "#20252A"),
+        legend.position = "bottom", legend.title = element_blank(),
+        legend.text = element_text(size = 8),
+        legend.key.width = grid::unit(3.5, "mm"),
+        legend.key.height = grid::unit(3, "mm"),
+        legend.margin = margin(0, 0, 0, 0),
+        plot.title = element_text(size = 10, face = "plain", hjust = 0),
+        plot.tag = element_text(size = 11, face = "bold"),
+        plot.margin = margin(6, 9, 5, 6),
+        panel.grid = element_blank(),
+        plot.background = element_rect(fill = "white", colour = NA),
+        panel.background = element_rect(fill = "white", colour = NA))
+  }
+  shared_fill <- function() {
+    scale_fill_manual(values = palette, limits = names(palette),
+                      drop = FALSE, name = NULL)
+  }
+  long_counts <- function(z) {
+    data.frame(Pathway = rep(z$Pathway, times = 2),
+      Measured = rep(z$Measured, times = 2),
+      Direction = factor(rep(names(palette), each = nrow(z)),
+                         levels = names(palette)),
+      N = c(z$Up_both_FDR, z$Down_both_FDR),
+      stringsAsFactors = FALSE)
+  }
+
+  # C1: stacked horizontal counts, not concentration or enrichment.
+  c1 <- long_counts(sup)
+  c1$Pathway <- factor(c1$Pathway, levels = rev(sup$Pathway))
+  sup$Pathway <- factor(sup$Pathway, levels = levels(c1$Pathway))
+  c1_max <- max(sup$Strict_total)
+  p1 <- ggplot(c1, aes(x = N, y = Pathway, fill = Direction)) +
+    geom_col(width = .62, orientation = "y",
+             position = position_stack(reverse = TRUE)) +
+    geom_text(data = sup, aes(x = Strict_total, y = Pathway, label = Strict_total),
+      inherit.aes = FALSE, hjust = -.35, size = 2.8, colour = "#20252A") +
+    shared_fill() +
+    scale_y_discrete(labels = function(x) wrap_name(x, 37)) +
+    scale_x_continuous(breaks = function(x) {
+      b <- pretty(c(0, c1_max), n = 4)
+      b[b >= 0 & b <= c1_max & b == floor(b)]
+    }, expand = expansion(mult = c(0, .14))) +
+    labs(title = "Chemical composition of shared DMFs", tag = TAG_C1,
+         x = "Number of shared DMFs", y = NULL) +
+    common_theme() +
+    guides(fill = guide_legend(nrow = 1, byrow = TRUE))
+
+  # C2: signed fraction of all measured members in that subclass.
+  # Signed x coordinates encode direction only. Labels are positive k/n.
+  # The full measured denominator is taken directly from the R31 table.
+  c2 <- long_counts(sub)
+  c2$Pathway <- factor(c2$Pathway, levels = rev(sub$Pathway))
+  c2$Fraction <- c2$N / c2$Measured
+  c2$Plot_fraction <- ifelse(c2$Direction == "Decreased", -c2$Fraction, c2$Fraction)
+  c2$Count_label <- paste0(c2$N, "/", c2$Measured)
+  c2_labels <- setNames(paste0(wrap_name(sub$Pathway, 33), " (n=", sub$Measured, ")"),
+                        sub$Pathway)
+  # Symmetric scale; never exaggerate the decrease side.
+  frac_max <- max(c2$Fraction)
+  half <- min(1, max(.1, ceiling((frac_max + .06) * 10) / 10))
+  # Keep text within the plotting region, including unusually large fractions.
+  bound <- max(half, frac_max + .10)
+  step <- if (half <= .3) .1 else .2
+  breaks <- seq(-floor(half / step + 1e-8) * step,
+                floor(half / step + 1e-8) * step, by = step)
+  c2$Label_x <- c2$Plot_fraction +
+    ifelse(c2$Direction == "Decreased", -.012 * bound, .012 * bound)
+  c2$Label_hjust <- ifelse(c2$Direction == "Decreased", 1.07, -.07)
+  p2 <- ggplot(c2, aes(x = Plot_fraction, y = Pathway, fill = Direction)) +
+    geom_vline(xintercept = 0, colour = "#777777", linewidth = .32) +
+    geom_col(width = .62, orientation = "y") +
+    geom_text(data = c2[c2$N > 0, , drop = FALSE],
+      aes(x = Label_x, label = Count_label, hjust = Label_hjust),
+      size = 2.65, colour = "#20252A", show.legend = FALSE) +
+    shared_fill() +
+    scale_y_discrete(labels = c2_labels) +
+    scale_x_continuous(breaks = breaks,
+      labels = function(x) paste0(round(abs(x) * 100), "%"),
+      expand = expansion(mult = 0)) +
+    coord_cartesian(xlim = c(-bound, bound)) +
+    labs(title = "Shared chemical subclass response", tag = TAG_C2,
+         x = "Fraction of measured subclass members", y = NULL) +
+    common_theme() +
+    guides(fill = guide_legend(nrow = 1, byrow = TRUE))
+
+  # 6. Export separate panels and vertical combined layout.
+  # One shared legend in the combined panel; PDF remains editable vector graphics.
+  pdf_device <- if (capabilities("cairo")) grDevices::cairo_pdf else "pdf"
+  export <- function(p, filename, width_mm, height_mm) {
+    stem <- file.path(out, filename)
+    ggsave(paste0(stem, ".pdf"), p, device = pdf_device,
+           width = width_mm, height = height_mm, units = "mm", bg = "white")
+    ggsave(paste0(stem, ".png"), p, width = width_mm,
+           height = height_mm, units = "mm", dpi = DPI, bg = "white")
+  }
+  # Increase height automatically if future datasets have many tied categories.
+  h1 <- max(HEIGHT_C1, 32 + 7 * nrow(sup))
+  h2 <- max(HEIGHT_C2, 32 + 7 * nrow(sub))
+  combined <- patchwork::wrap_plots(
+    p1 + theme(legend.position = "none"), p2, ncol = 1, heights = c(h1, h2))
+  export(p1, "Figure5C1_Chemical_Superclass_Composition", WIDTH_MM, h1)
+  export(p2, "Figure5C2_Shared_Chemical_Subclass_Response", WIDTH_MM, h2)
+  export(combined, "Figure5C_Combined_Chemical_Class_Response", WIDTH_MM,
+         max(HEIGHT_COMBINED, h1 + h2 - 4))
+
+  # 7. Save complete tables and an auditable selection record.
+  write.csv(dat, file.path(out, "All_Chemical_Class_Statistics.csv"), row.names = FALSE)
+  write.csv(coverage, file.path(out, "Classification_Coverage.csv"), row.names = FALSE)
+  write.csv(sup_all, file.path(out, "C1_All_Superclasses.csv"), row.names = FALSE)
+  write.csv(c1, file.path(out, "C1_Plot_Data.csv"), row.names = FALSE)
+  write.csv(sub_all, file.path(out, "C2_All_Subclasses_Ranked.csv"), row.names = FALSE)
+  write.csv(sub, file.path(out, "C2_Selected_Subclasses.csv"), row.names = FALSE)
+  write.csv(c2, file.path(out, "C2_Plot_Data.csv"), row.names = FALSE)
+  write.csv(data.frame(Top_requested = TOP_SUBCLASS, Selected = nrow(sub),
+       Strict_count_cutoff = cutoff, Superclass_shared_total = total,
+       Subclass_classified_shared_total = sub_total,
+       Shared_total_not_subclass_classified = total - sub_total),
+       file.path(out, "Figure5C_Selection_Audit.csv"), row.names = FALSE)
+  writeLines(c(
+    "Figure 5C. Chemical annotations of shared differential metabolic features (DMFs).",
+    "C1: all annotated superclasses containing at least one shared strict DMF.",
+    "C2: subclasses ranked by the number of shared strict DMFs, including all ties",
+    "at the selection boundary. Zero-hit subclasses are omitted only from the compact plot.",
+    "Shared strict DMFs are features with concordant directions in both BF-DCFS",
+    "versus LPS contrasts, meeting both original R31 FDR and fold-change criteria.",
+    "R31 default criteria: within-contrast BH-FDR < 0.05 and absolute log2FC >= log2(1.5).",
+    "Original calls are taken from Up_both_FDR and Down_both_FDR, without recalculation.",
+    "Verify thresholds from the original R31 analysis run.",
+    "C2 fractions are strict shared feature counts divided by all measured members",
+    "of that subclass. Red indicates increased and blue decreased relative abundance.",
+    "The negative plotting coordinates encode direction only. Labels show counts/denominators.",
+    "The two annotation levels overlap hierarchically and must not be added together.",
+    "The figures describe annotated feature counts, not absolute concentrations,",
+    "class-wide statistical significance, class enrichment, or cellular pathway activation.",
+    "MS2 compound annotations are putative; the AP medium includes added BF-DCFS.",
+    "The analysis does not identify metabolite origin, causal bioactivity or dose equivalence.",
+    paste("Input:", normalizePath(input, winslash = "/"))
+  ), file.path(out, "Figure5C_Legend_and_Limitations.txt"), useBytes = TRUE)
+
+  print(combined)
+  message("Figure 5C export complete:\n", normalizePath(out, winslash = "/"))
+})
